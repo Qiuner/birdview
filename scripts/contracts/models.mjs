@@ -120,7 +120,7 @@ export const mapConstraint = Type.Object({
 }, { "additionalProperties": false });
 export const mapLanguage = Type.String({ "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$", "maxLength": 35 });
 export const eventPaths = Type.Array(mapPath, { "uniqueItems": true });
-export const architectureSchema = Type.Object({
+const architectureMapSchema = Type.Object({
     "constraintDiscovery": Type.Optional(Type.Object({
         "checkedAt": Type.String({ "format": "date-time" }),
         "checkedPaths": Type.Array(mapPath, { "uniqueItems": true }),
@@ -151,6 +151,12 @@ export const architectureSchema = Type.Object({
         "translations": Type.Optional(mapTranslations),
         "kind": Type.Union([Type.Literal("local"), Type.Literal("external")]),
         "responsibility": mapText,
+        "sourceMetrics": Type.Optional(Type.Object({
+            "sourceLines": Type.Integer({ minimum: 0 }),
+            "sourceFiles": Type.Integer({ minimum: 0 }),
+            "testFiles": Type.Optional(Type.Integer({ minimum: 0 }))
+        }, { additionalProperties: false })),
+        "detailStatus": Type.Optional(Type.Union([Type.Literal('leaf'), Type.Literal('uninspected')])),
         "role": Type.Optional(Type.Union([Type.Literal("frontend"), Type.Literal("backend"), Type.Literal("cache"), Type.Literal("database"), Type.Literal("queue"), Type.Literal("security"), Type.Literal("generic")])),
         "roleAssessment": Type.Optional(Type.Object({
             "basis": Type.Union([Type.Literal("out-of-taxonomy"), Type.Literal("insufficient-evidence")]),
@@ -182,6 +188,18 @@ export const architectureSchema = Type.Object({
         "openQuestions": mapQuestions
     }, { "additionalProperties": false }))
 }, { "additionalProperties": false });
+export const architectureSchema = Type.Object({
+    ...architectureMapSchema.properties,
+    drilldown: Type.Optional(Type.Array(Type.Object({
+        parent: Type.Object({ mapId, moduleId: mapId, revision: Type.Integer({ minimum: 1 }) }, { additionalProperties: false }),
+        map: architectureMapSchema
+    }, { additionalProperties: false }))),
+    drilldownOptions: Type.Optional(Type.Object({
+        sourceLines: Type.Optional(Type.Integer({ minimum: 1 })),
+        sourceFiles: Type.Optional(Type.Integer({ minimum: 1 })),
+        nodeWarning: Type.Optional(Type.Integer({ minimum: 1 }))
+    }, { additionalProperties: false }))
+}, { additionalProperties: false });
 export const activitySchema = Type.Object({
     "constraintReviews": Type.Optional(Type.Array(Type.Object({
         "constraintId": mapId,

@@ -116,3 +116,5 @@ Display
 reason and phase outside the map and reveal files/evidence on module selection.
 Never imply that all neighbors of a target are being modified. Keep simulation
 explicitly labelled and separate from real activity.
+
+Optional architecture hierarchy, module detail status and source metrics follow the [drill-down contract](drilldown.md).

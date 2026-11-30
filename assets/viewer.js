@@ -7,6 +7,53 @@
       __defProp(target, name, { get: all[name], enumerable: true });
   };
 
+  // src/drilldown.mts
+  function resolveDrilldown(root, requested) {
+    const entries = root.drilldown || [];
+    const entry = entries.find((item) => item.map.mapId === requested);
+    const authored = entry?.map || root;
+    const breadcrumbs = [];
+    let ancestor = entry;
+    while (ancestor) {
+      const parent2 = entries.find((item) => item.map.mapId === ancestor.parent.mapId)?.map || root;
+      const module = parent2.modules.find((item) => item.id === ancestor.parent.moduleId);
+      breadcrumbs.unshift({ mapId: ancestor.map.mapId, ...module ? { module } : {} });
+      ancestor = entries.find((item) => item.map.mapId === parent2.mapId);
+    }
+    breadcrumbs.unshift({ mapId: root.mapId });
+    const contextIds = /* @__PURE__ */ new Set();
+    if (!entry) return { map: authored, authored, breadcrumbs, contextIds };
+    const parent = entries.find((item) => item.map.mapId === entry.parent.mapId)?.map || root;
+    const boundary = parent.modules.find((item) => item.id === entry.parent.moduleId);
+    const relations = parent.relationships.filter((item) => item.from === boundary.id || item.to === boundary.id);
+    if (!relations.length) return { map: authored, authored, breadcrumbs, contextIds };
+    const sources = parent.modules.filter((item) => item.id === boundary.id || relations.some((edge) => edge.from === item.id || edge.to === item.id));
+    const aliases = /* @__PURE__ */ new Map();
+    for (const source of sources) {
+      let id = `context-${source.id}`;
+      while (authored.modules.some((item) => item.id === id) || contextIds.has(id)) id = `context-${id}`;
+      aliases.set(source.id, id);
+      contextIds.add(id);
+    }
+    const context = sources.map((source, column) => ({
+      ...source,
+      id: aliases.get(source.id),
+      kind: "external",
+      ownership: [],
+      layout: { row: 0, column }
+    }));
+    const map2 = {
+      ...authored,
+      modules: [...authored.modules.map((module) => ({ ...module, layout: { ...module.layout, row: module.layout.row + 1 } })), ...context],
+      relationships: [...authored.relationships, ...relations.map((edge, index) => {
+        let id = `context-edge-${index}`;
+        while (authored.relationships.some((item) => item.id === id)) id = `context-${id}`;
+        return { ...edge, id, from: aliases.get(edge.from), to: aliases.get(edge.to), visibility: "overview" };
+      })]
+    };
+    return { map: map2, authored, breadcrumbs, contextIds };
+  }
+
   // src/viewer/routing.mts
   function requiredAt(values, index) {
     const value = values[index];
@@ -814,7 +861,24 @@
   }
 
   // src/viewer/main.mts
-  var { map, icons, brandLogo } = DATA;
+  var requestedMap = new URLSearchParams(location.hash.slice(1)).get("map");
+  var drilldown = resolveDrilldown(DATA.map, requestedMap);
+  var isChildMap = drilldown.authored.mapId !== DATA.map.mapId;
+  var VIEW_DATA = isChildMap ? { ...DATA, events: [], simulation: false, constraintView: void 0, constraintFreshness: void 0 } : DATA;
+  var { icons, brandLogo } = DATA;
+  var map = drilldown.map;
+  var childFor = (id) => DATA.map.drilldown?.find((entry) => entry.parent.mapId === drilldown.authored.mapId && entry.parent.moduleId === id);
+  window.addEventListener("hashchange", () => {
+    const next = resolveDrilldown(DATA.map, new URLSearchParams(location.hash.slice(1)).get("map"));
+    if (next.authored.mapId !== drilldown.authored.mapId) location.reload();
+    else {
+      const requested = new URLSearchParams(location.hash.slice(1)).get("lang");
+      if (requested && availableLanguages2.has(requested) && requested !== language) {
+        language = requested;
+        applyLanguage();
+      } else updateDrilldownNavigation();
+    }
+  });
   function required(value) {
     if (value === null || value === void 0) throw new Error("Missing required viewer data or element.");
     return value;
@@ -890,6 +954,7 @@
     languageSelect.value = language;
     for (const { node, source } of staticLabels) node.textContent = t(source);
     for (const { node, attr, source } of staticAttributes) node.setAttribute(attr, t(source));
+    updateDrilldownNavigation();
     $("project").textContent = localized2(map.project, "name");
     document.title = `${localized2(map.project, "name")} | Birdview`;
     const count = map.modules.filter((module) => module.status === "uncertain").length;
@@ -1034,6 +1099,48 @@ ${localized2(module, "responsibility")}`;
       offset += sectionWidth + 44;
     }
     width = offset - 16;
+  }
+  var drilldownScope = isChildMap ? document.createElement("div") : void 0;
+  var drilldownScopeLabel = document.createElement("span");
+  var drilldownContextLabel = document.createElement("span");
+  if (drilldownScope) {
+    const internal = drilldown.authored.modules.map((module) => required(positions.get(module.id)));
+    const groupBounds = groupFrames.map(({ label }) => required(label.parentElement)).map((frame) => ({
+      x: parseFloat(frame.style.left),
+      y: parseFloat(frame.style.top),
+      width: parseFloat(frame.style.width),
+      height: parseFloat(frame.style.height)
+    }));
+    const bounds = [...internal.map((point) => ({ ...point, width: 164, height: 72 })), ...groupBounds];
+    const left = Math.min(...bounds.map((box) => box.x)) - 16;
+    const top = drilldown.contextIds.size ? 160 : 16;
+    const shift = top + 44 - Math.min(...bounds.map((box) => box.y));
+    for (const point of internal) point.y += shift;
+    for (const { label } of groupFrames) {
+      const frame = required(label.parentElement);
+      frame.style.top = `${parseFloat(frame.style.top) + shift}px`;
+    }
+    let contextRight = 0;
+    for (const [column, id] of [...drilldown.contextIds].entries()) {
+      const point = required(positions.get(id));
+      point.x = 28 + column * 220;
+      point.y = 38;
+      contextRight = point.x + 164 + 28;
+    }
+    const right = Math.max(...bounds.map((box) => box.x + box.width)) + 16;
+    const bottom = Math.max(...bounds.map((box) => box.y + box.height)) + shift + 16;
+    drilldownScope.className = "drilldown-scope";
+    drilldownScope.setAttribute("role", "group");
+    Object.assign(drilldownScope.style, { left: `${left}px`, top: `${top}px`, width: `${right - left}px`, height: `${bottom - top}px` });
+    drilldownScopeLabel.className = "drilldown-scope-label";
+    drilldownScope.append(drilldownScopeLabel);
+    groupLayer.prepend(drilldownScope);
+    if (drilldown.contextIds.size) {
+      drilldownContextLabel.className = "drilldown-context-label";
+      groupLayer.append(drilldownContextLabel);
+    }
+    width = Math.max(300, right + 16, contextRight);
+    height = bottom + 20;
   }
   $("map").style.width = `${width}px`;
   $("map").style.height = `${height}px`;
@@ -1235,6 +1342,8 @@ ${localized2(module, "responsibility")}`;
   for (const module of map.modules) {
     const button = document.createElement("button");
     button.className = "node";
+    button.classList.toggle("drilldown-context", drilldown.contextIds.has(module.id));
+    button.classList.toggle("has-drilldown", !drilldown.contextIds.has(module.id) && Boolean(childFor(module.id)));
     const hiddenRelations = document.createElement("span");
     hiddenRelations.className = "hidden-relations";
     hiddenRelations.hidden = true;
@@ -1325,14 +1434,107 @@ ${module.responsibility}`;
   inspector.addEventListener("keydown", (event) => {
     if (event.key === "Escape") closeDetails.click();
   });
+  var drilldownNav = document.createElement("nav");
+  drilldownNav.className = "drilldown-nav";
+  var drilldownNote = document.createElement("p");
+  drilldownNote.className = "drilldown-note";
+  var drilldownTitle = document.createElement("div");
+  drilldownTitle.className = "drilldown-title";
+  var drilldownHeading = document.createElement("h2");
+  var drilldownLevel = document.createElement("span");
+  drilldownLevel.className = "drilldown-level";
+  var drilldownBack = document.createElement("a");
+  drilldownBack.className = "drilldown-back";
+  drilldownTitle.append(drilldownHeading, drilldownLevel, drilldownBack);
+  query(".map-heading").before(drilldownNav, drilldownTitle, drilldownNote);
+  var moduleDrilldown = document.createElement("section");
+  moduleDrilldown.className = "module-drilldown";
+  $("responsibility").after(moduleDrilldown);
+  function mapHref(mapId) {
+    const hash = new URLSearchParams(location.hash.slice(1));
+    hash.set("map", mapId);
+    hash.set("lang", language);
+    hash.delete("view");
+    return "#" + hash.toString();
+  }
+  function updateDrilldownNavigation() {
+    drilldownNav.hidden = !DATA.map.drilldown?.length;
+    drilldownNav.setAttribute("aria-label", isChinese2() ? "\u67B6\u6784\u94BB\u63A2\u5BFC\u822A" : "Architecture drill-down navigation");
+    drilldownNav.replaceChildren();
+    for (const [index, crumb] of drilldown.breadcrumbs.entries()) {
+      if (index) drilldownNav.append(document.createTextNode(" / "));
+      const link = document.createElement("a");
+      link.textContent = crumb.module ? localized2(crumb.module, "name") : localized2(DATA.map.project, "name");
+      link.href = mapHref(crumb.mapId);
+      if (crumb.mapId === drilldown.authored.mapId) link.setAttribute("aria-current", "page");
+      drilldownNav.append(link);
+    }
+    const current = drilldown.breadcrumbs.at(-1)?.module;
+    const name = current ? localized2(current, "name") : localized2(DATA.map.project, "name");
+    drilldownTitle.hidden = !DATA.map.drilldown?.length;
+    drilldownHeading.textContent = isChildMap ? isChinese2() ? `\u67B6\u6784\u94BB\u63A2 \xB7 ${name}` : `Architecture drill-down \xB7 ${name}` : isChinese2() ? "\u67B6\u6784\u603B\u89C8" : "Architecture overview";
+    drilldownLevel.textContent = isChinese2() ? `\u7B2C ${drilldown.breadcrumbs.length} \u5C42` : `Level ${drilldown.breadcrumbs.length}`;
+    const parent = drilldown.breadcrumbs.at(-2);
+    drilldownBack.hidden = !parent;
+    if (parent) {
+      drilldownBack.href = mapHref(parent.mapId);
+      const destination = parent.module ? localized2(parent.module, "name") : isChinese2() ? "\u603B\u89C8" : "overview";
+      drilldownBack.textContent = isChinese2() ? `\u2190 \u8FD4\u56DE${destination}` : `\u2190 Back to ${destination}`;
+    }
+    if (drilldownScope) {
+      drilldownScopeLabel.textContent = isChinese2() ? `${name} \xB7 \u5C55\u5F00\u89C6\u56FE` : `${name} \xB7 Expanded view`;
+      drilldownScopeLabel.title = drilldownScopeLabel.textContent;
+      drilldownScope.setAttribute("aria-label", drilldownScopeLabel.textContent);
+      drilldownContextLabel.textContent = isChinese2() ? "\u7236\u5C42\u4E0A\u4E0B\u6587" : "Parent context";
+    }
+    const notes = [];
+    const requested = new URLSearchParams(location.hash.slice(1)).get("map");
+    if (requested && requested !== drilldown.authored.mapId) notes.push(isChinese2() ? "\u627E\u4E0D\u5230\u6307\u5B9A\u5B50\u56FE\uFF0C\u5DF2\u663E\u793A\u603B\u89C8\u3002" : "Requested map was not found; showing the overview.");
+    if (isChildMap) notes.push(isChinese2() ? "\u6846\u5185\u4E3A\u672C\u6B21\u5C55\u5F00\u7684\u5B50\u56FE\uFF1B\u6846\u5916\u865A\u7EBF\u8282\u70B9\u4FDD\u7559\u7236\u5C42\u5173\u7CFB\u3002" : "The frame contains this detail map; dashed nodes outside retain parent-level relationships.");
+    const count = drilldown.authored.modules.filter((item) => item.kind === "local").length;
+    if (count > (DATA.map.drilldownOptions?.nodeWarning ?? 15)) notes.push(isChinese2() ? "\u5185\u90E8\u8282\u70B9\u504F\u591A\uFF0C\u5EFA\u8BAE\u62C6\u6210\u6BCF\u56FE 6\u201312 \u4E2A\u8282\u70B9\u3002" : "Many internal nodes; consider splitting into maps of 6\u201312 nodes.");
+    drilldownNote.textContent = notes.join(" ");
+    drilldownNote.hidden = !notes.length;
+  }
+  function updateModuleDrilldown(module) {
+    moduleDrilldown.replaceChildren();
+    moduleDrilldown.hidden = module.kind !== "local" || drilldown.contextIds.has(module.id) || !(DATA.map.drilldown?.length || module.sourceMetrics || module.detailStatus);
+    if (moduleDrilldown.hidden) return;
+    const child = childFor(module.id);
+    if (child) {
+      const link = document.createElement("a");
+      link.href = mapHref(child.map.mapId);
+      link.textContent = isChinese2() ? "\u8FDB\u5165\u5B50\u67B6\u6784\u56FE \u2192" : "Open detail map \u2192";
+      moduleDrilldown.append(link);
+    } else {
+      const state = document.createElement("p");
+      state.textContent = module.detailStatus === "leaf" ? isChinese2() ? "\u5DF2\u5BA1\u9605\uFF1A\u5F53\u524D\u5C42\u7EA7\u65E0\u9700\u7EE7\u7EED\u62C6\u5206\u3002" : "Reviewed leaf: no further split needed at this level." : isChinese2() ? "\u5185\u90E8\u67B6\u6784\u5C1A\u672A\u5C55\u5F00\u3002" : "Internal architecture has not been mapped.";
+      moduleDrilldown.append(state);
+    }
+    if (module.sourceMetrics) {
+      const metrics = document.createElement("p");
+      const { sourceLines, sourceFiles } = module.sourceMetrics;
+      metrics.textContent = isChinese2() ? sourceLines + " \u884C\u6709\u6548\u6E90\u7801 \xB7 " + sourceFiles + " \u4E2A\u6E90\u6587\u4EF6" : sourceLines + " effective source lines \xB7 " + sourceFiles + " source files";
+      if (module.sourceMetrics.testFiles !== void 0) metrics.textContent += isChinese2() ? " \xB7 " + module.sourceMetrics.testFiles + " \u4E2A\u6D4B\u8BD5\u6587\u4EF6\uFF08\u5355\u5217\uFF09" : " \xB7 " + module.sourceMetrics.testFiles + " test files (separate)";
+      moduleDrilldown.append(metrics);
+      if (!child && module.detailStatus !== "leaf" && (sourceLines > (DATA.map.drilldownOptions?.sourceLines ?? 5e3) || sourceFiles > (DATA.map.drilldownOptions?.sourceFiles ?? 20))) {
+        const advice = document.createElement("p");
+        advice.className = "drilldown-advice";
+        advice.textContent = isChinese2() ? "\u5EFA\u8BAE\u5BA1\u9605\u5E76\u6309\u804C\u8D23\u62C6\u6210\u5B50\u56FE\uFF0C\u6BCF\u56FE\u4EE5 6\u201312 \u4E2A\u5185\u90E8\u8282\u70B9\u4E3A\u5B9C\u3002\u6B64\u9608\u503C\u4EC5\u4F5C\u5EFA\u8BAE\uFF0C\u4E0D\u81EA\u52A8\u62C6\u5206\u3002" : "Consider reviewing and splitting by responsibility into 6\u201312 internal nodes per map. Thresholds advise; they do not split automatically.";
+        moduleDrilldown.append(advice);
+      }
+    }
+  }
   function select(module) {
     selectedModuleId = module.id;
+    updateModuleDrilldown(module);
     for (const [id, button] of buttons) {
       button.classList.toggle("selected", id === module.id);
       button.setAttribute("aria-pressed", String(id === module.id));
     }
     $("module-name").textContent = localized2(module, "name");
     moduleMeta.textContent = `${t(roles[module.role || "generic"].label)} \xB7 ${t(module.kind === "external" ? "\u5916\u90E8\u670D\u52A1" : "\u672C\u5730\u6A21\u5757")} \xB7 ${t(module.status === "uncertain" ? "\u5F85\u786E\u8BA4" : "\u6709\u6765\u6E90\u8BC1\u636E")}`;
+    if (drilldown.contextIds.has(module.id)) moduleMeta.textContent = isChinese2() ? "\u7236\u5C42\u4E0A\u4E0B\u6587 \xB7 \u4E0D\u4EE3\u8868\u5185\u90E8\u8FDE\u63A5" : "Parent context \xB7 no internal connection implied";
     $("responsibility").textContent = localized2(module, "responsibility");
     $("ownership").replaceChildren();
     for (const owner of module.ownership) {
@@ -1361,8 +1563,8 @@ ${localized2(item, "note")}`).join("\n\n") || t("\u65E0\u6765\u6E90\u8BC1\u636E"
     updateConstraints();
     updateFlow();
   }
-  var activityEvents = DATA.events || [];
-  var activityIndex = DATA.simulation ? 0 : Math.max(0, activityEvents.length - 1);
+  var activityEvents = VIEW_DATA.events || [];
+  var activityIndex = VIEW_DATA.simulation ? 0 : Math.max(0, activityEvents.length - 1);
   var activityMode = activityEvents.length ? "activity" : "architecture";
   var activityPanel = document.createElement("section");
   activityPanel.className = "activity-panel";
@@ -1370,7 +1572,8 @@ ${localized2(item, "note")}`).join("\n\n") || t("\u65E0\u6765\u6E90\u8BC1\u636E"
   activityPanel.innerHTML = '<div class="activity-toolbar"><div id="activity-mode" role="group"></div><span id="activity-source"></span><div class="activity-history"><button id="activity-prev"></button><select id="activity-step"></select><button id="activity-next"></button><button id="activity-latest"></button></div><span id="activity-phase"></span></div><div id="activity-summary" aria-live="polite"></div><div id="activity-meta"><div id="activity-targets"></div><details id="activity-disclosure"><summary></summary><div id="activity-details"></div></details></div>';
   query(".workspace").before(activityPanel);
   var mapHeading = query(".map-heading");
-  new ResizeObserver(() => workspace.style.setProperty("--toolbar-height", `${mapHeading.offsetHeight}px`)).observe(mapHeading);
+  var toolbarObserver = new ResizeObserver(() => workspace.style.setProperty("--toolbar-height", `${mapHeading.getBoundingClientRect().bottom - workspace.getBoundingClientRect().top}px`));
+  for (const header of [mapHeading, drilldownNav, drilldownTitle, drilldownNote]) toolbarObserver.observe(header);
   var mapTools = query(".map-tools");
   var relationTools = document.createElement("div");
   relationTools.className = "relation-tools";
@@ -1652,7 +1855,7 @@ ${localized2(item, "note")}`).join("\n\n") || t("\u65E0\u6765\u6E90\u8BC1\u636E"
     for (const [id, labels] of Object.entries({ "activity-prev": ["\u4E0A\u4E00\u6761", "Previous record"], "activity-next": ["\u4E0B\u4E00\u6761", "Next record"], "activity-latest": ["\u6700\u65B0\u8BB0\u5F55", "Latest record"] })) $(id).title = $(id).ariaLabel = required(labels[zh ? 0 : 1]);
     buttonById("activity-prev").disabled = activityIndex === 0;
     buttonById("activity-next").disabled = buttonById("activity-latest").disabled = activityIndex === activityEvents.length - 1;
-    const source = DATA.simulation ? zh ? "\u6A21\u62DF\u6D3B\u52A8 \xB7 \u975E\u771F\u5B9E\u6267\u884C" : "Simulation \xB7 no real execution" : zh ? "Agent \u58F0\u660E \xB7 \u6587\u4EF6\u5FEB\u7167" : "Agent-declared \xB7 file snapshot";
+    const source = VIEW_DATA.simulation ? zh ? "\u6A21\u62DF\u6D3B\u52A8 \xB7 \u975E\u771F\u5B9E\u6267\u884C" : "Simulation \xB7 no real execution" : zh ? "Agent \u58F0\u660E \xB7 \u6587\u4EF6\u5FEB\u7167" : "Agent-declared \xB7 file snapshot";
     $("activity-source").hidden = false;
     $("activity-source").textContent = source;
     query("header .simulation").textContent = source;
@@ -1840,8 +2043,8 @@ ${check.status} \xB7 exit ${check.exitCode ?? "-"} \xB7 ${localized2(check, "sum
     constraintButton.innerHTML = iconMarkup("shield-check");
     const buttonLabel = document.createElement("span");
     const discoveryRecorded = !!map.constraintDiscovery;
-    const emptyState = DATA.constraintView ? constraintText("\u7EA6\u675F\u56FE\u5DF2\u6574\u7406\u89C4\u5219\uFF1B\u6B64\u5904\u5C1A\u672A\u8BB0\u5F55\u67B6\u6784\u5173\u8054\u3002", "Rules are available in the constraint graph; architecture links are not recorded here.") : discoveryRecorded ? constraintText("\u5DF2\u8BB0\u5F55\u6765\u6E90\u68C0\u67E5\uFF0C\u4F46\u5C1A\u65E0\u6574\u7406\u540E\u7684\u67B6\u6784\u89C4\u5219\uFF1B\u4E0D\u4EE3\u8868\u6CA1\u6709\u7EA6\u675F\u3002", "Source inspection recorded, but no architecture rules curated; this does not mean there are no constraints.") : constraintText("\u5C1A\u672A\u8BB0\u5F55\u672C\u5730\u7EA6\u675F\u626B\u63CF\uFF0C\u4E0D\u80FD\u5224\u65AD\u662F\u5426\u5B58\u5728\u9002\u7528\u7EA6\u675F\u3002", "Local constraint discovery is not recorded; applicable constraints are unknown.");
-    buttonLabel.textContent = constraintRules.length ? `${constraintText("\u9002\u7528\u7EA6\u675F", "Applicable constraints")} \xB7 ${applicable.length}` : DATA.constraintView ? constraintText("\u7EA6\u675F \xB7 \u672A\u5173\u8054", "Constraints \xB7 Unlinked") : discoveryRecorded ? constraintText("\u7EA6\u675F \xB7 \u5F85\u6574\u7406", "Constraints \xB7 Pending review") : constraintText("\u7EA6\u675F \xB7 \u672A\u626B\u63CF", "Constraints \xB7 Not scanned");
+    const emptyState = VIEW_DATA.constraintView ? constraintText("\u7EA6\u675F\u56FE\u5DF2\u6574\u7406\u89C4\u5219\uFF1B\u6B64\u5904\u5C1A\u672A\u8BB0\u5F55\u67B6\u6784\u5173\u8054\u3002", "Rules are available in the constraint graph; architecture links are not recorded here.") : discoveryRecorded ? constraintText("\u5DF2\u8BB0\u5F55\u6765\u6E90\u68C0\u67E5\uFF0C\u4F46\u5C1A\u65E0\u6574\u7406\u540E\u7684\u67B6\u6784\u89C4\u5219\uFF1B\u4E0D\u4EE3\u8868\u6CA1\u6709\u7EA6\u675F\u3002", "Source inspection recorded, but no architecture rules curated; this does not mean there are no constraints.") : constraintText("\u5C1A\u672A\u8BB0\u5F55\u672C\u5730\u7EA6\u675F\u626B\u63CF\uFF0C\u4E0D\u80FD\u5224\u65AD\u662F\u5426\u5B58\u5728\u9002\u7528\u7EA6\u675F\u3002", "Local constraint discovery is not recorded; applicable constraints are unknown.");
+    buttonLabel.textContent = constraintRules.length ? `${constraintText("\u9002\u7528\u7EA6\u675F", "Applicable constraints")} \xB7 ${applicable.length}` : VIEW_DATA.constraintView ? constraintText("\u7EA6\u675F \xB7 \u672A\u5173\u8054", "Constraints \xB7 Unlinked") : discoveryRecorded ? constraintText("\u7EA6\u675F \xB7 \u5F85\u6574\u7406", "Constraints \xB7 Pending review") : constraintText("\u7EA6\u675F \xB7 \u672A\u626B\u63CF", "Constraints \xB7 Not scanned");
     constraintButton.append(buttonLabel);
     const attention = constraintRules.filter((rule) => ["uncertain", "conflict"].includes(rule.applicability)).length;
     if (attention) {
@@ -1890,7 +2093,7 @@ ${check.status} \xB7 exit ${check.exitCode ?? "-"} \xB7 ${localized2(check, "sum
     context.className = "constraint-context";
     context.textContent = event ? `${event.taskId} \xB7 ${constraintText("\u6B65\u9AA4", "Step")} ${event.sequence}` : constraintText("\u9879\u76EE\u67B6\u6784\u5FEB\u7167", "Project architecture snapshot");
     constraintsPanel.append(eyebrow, heading, context);
-    const freshness = DATA.constraintFreshness;
+    const freshness = VIEW_DATA.constraintFreshness;
     const snapshot = document.createElement("div");
     snapshot.className = "constraint-snapshot";
     const snapshotTitle = document.createElement("strong");
@@ -2061,7 +2264,7 @@ ${localized2(check, "summary")}`);
   guideDialog.setAttribute("aria-describedby", "guide-copy");
   guideDialog.innerHTML = '<div id="guide-spot" aria-hidden="true"></div><section id="guide-card"><div class="guide-top"><span id="guide-count" aria-live="polite"></span><button id="guide-close">\xD7</button></div><progress id="guide-progress"></progress><h2 id="guide-title"></h2><p id="guide-copy"></p><div class="guide-actions"><button id="guide-prev"></button><button id="guide-skip"></button><button id="guide-next" class="primary"></button></div></section>';
   document.body.append(guideDialog);
-  var hasConstraintGuide = Boolean(DATA.constraintView);
+  var hasConstraintGuide = Boolean(VIEW_DATA.constraintView);
   var guideSteps = activityEvents.length ? ["architecture", ...hasConstraintGuide ? ["constraints"] : [], "activity", "impact", "details", "history"] : ["architecture", ...hasConstraintGuide ? ["constraints"] : [], "details"];
   var guideCopy = {
     architecture: ["\u5B8C\u6574\u67B6\u6784", "\u4E86\u89E3\u7CFB\u7EDF\u6709\u54EA\u4E9B\u6A21\u5757\uFF0C\u4EE5\u53CA\u5B83\u4EEC\u5982\u4F55\u8FDE\u63A5\u3002\u5206\u7EC4\u5E95\u8272\u8868\u793A\u804C\u8D23\u7C7B\u522B\uFF0C\u4E0D\u8868\u793A\u4FEE\u6539\u72B6\u6001\u3002", "Architecture", "See the system modules and their connections. Group backgrounds classify responsibilities, not change status."],
@@ -2137,7 +2340,7 @@ ${localized2(check, "summary")}`);
     const saved = required(guideSaved);
     const step = required(guideSteps[guideIndex]);
     const state = guideViewState[step];
-    if (DATA.constraintView) {
+    if (VIEW_DATA.constraintView) {
       const viewButton = element(query(`#project-views button:nth-child(${step === "constraints" ? 2 : 1})`), HTMLButtonElement);
       viewButton.click();
     }
@@ -2194,7 +2397,7 @@ ${localized2(check, "summary")}`);
     guideAnimation = void 0;
     guideDialog.close();
     const saved = required(guideSaved);
-    if (DATA.constraintView) element(query(`#project-views button:nth-child(${saved.projectView === "constraints" ? 2 : 1})`), HTMLButtonElement).click();
+    if (VIEW_DATA.constraintView) element(query(`#project-views button:nth-child(${saved.projectView === "constraints" ? 2 : 1})`), HTMLButtonElement).click();
     activityMode = saved.mode;
     impactOverride = saved.impactOverride;
     activityIndex = saved.index;
@@ -2254,7 +2457,7 @@ ${localized2(check, "summary")}`);
     guideFrame = requestAnimationFrame(positionGuide);
   }).observe($("guide-card"));
   guideLabels();
-  if (DATA.constraintView || DATA.reviewHref) {
+  if (VIEW_DATA.constraintView || VIEW_DATA.reviewHref) {
     const nav = document.createElement("nav");
     nav.id = "project-views";
     const architecture = document.createElement("button");
@@ -2262,22 +2465,22 @@ ${localized2(check, "summary")}`);
     architecture.setAttribute("aria-pressed", "true");
     nav.append(architecture);
     query("header .task").after(nav);
-    const review = DATA.reviewHref ? document.createElement("a") : void 0;
+    const review = VIEW_DATA.reviewHref ? document.createElement("a") : void 0;
     const labels = () => {
       nav.setAttribute("aria-label", isChinese2() ? "\u9879\u76EE\u89C6\u56FE" : "Project views");
       architecture.textContent = isChinese2() ? "\u67B6\u6784" : "Architecture";
       if (review) review.textContent = isChinese2() ? "\u8BC4\u5BA1" : "Review";
     };
     if (review) {
-      review.href = DATA.reviewHref;
+      review.href = VIEW_DATA.reviewHref;
       nav.append(review);
     }
     labels();
     new MutationObserver(labels).observe(document.documentElement, { attributes: true, attributeFilter: ["lang"] });
-    if (DATA.constraintView) mountConstraintView(nav, architecture, review);
+    if (VIEW_DATA.constraintView) mountConstraintView(nav, architecture, review);
   }
   function mountConstraintView(nav, architecture, review) {
-    const view = required(DATA.constraintView);
+    const view = required(VIEW_DATA.constraintView);
     const main = query("body > main");
     const constraints = document.createElement("button");
     constraints.type = "button";

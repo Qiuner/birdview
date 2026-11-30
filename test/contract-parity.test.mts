@@ -34,7 +34,7 @@ function* mutations(value: unknown, path: string[] = []): Generator<[string[], u
 assert.ok(generatedMap);
 
 test('typed runtime and exported schemas agree without mutating inputs', () => {
-  const maps = ['architecture', 'bilingual.architecture', 'system.architecture'].map(name => read(`../examples/${name}.json`));
+  const maps = ['architecture', 'bilingual.architecture', 'system.architecture', 'drilldown.architecture'].map(name => read(`../examples/${name}.json`));
   const events: unknown[] = ['activity.jsonl', 'harness.activity.jsonl'].flatMap(name => fs.readFileSync(new URL(`../examples/${name}`, import.meta.url), 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line)));
   let compared = 0;
   const comparisons: [unknown[], (value: unknown) => boolean, ValidateFunction][] = [[maps, checkArchitecture, generatedMap], [events, checkActivity, generatedEvent]];

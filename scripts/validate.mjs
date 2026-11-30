@@ -11,6 +11,48 @@ export function validate(map, events = [], { requireBilingual = false, requireRo
     if (!mapSchema(map))
         return { ok: false, errors: (mapSchema.errors ?? []).map((item) => ({ code: 'schema/architecture', location: item.instancePath, message: item.message ?? 'Invalid architecture.' })) };
     const language = map.language;
+    const maps = new Map([[map.mapId, map], ...(map.drilldown || []).map(entry => [entry.map.mapId, entry.map])]);
+    const childIds = new Set([map.mapId]);
+    const parents = new Map();
+    const expanded = new Set();
+    for (const [index, entry] of (map.drilldown || []).entries()) {
+        const location = `/drilldown/${index}`;
+        if (childIds.has(entry.map.mapId))
+            error('drilldown/duplicate-map', location, 'Map IDs must be unique across the document.');
+        childIds.add(entry.map.mapId);
+        const parent = maps.get(entry.parent.mapId);
+        const module = parent?.modules.find(item => item.id === entry.parent.moduleId);
+        if (!module || module.kind !== 'local')
+            error('drilldown/parent', location, 'A child map must expand an existing local module.');
+        if (module?.detailStatus === 'leaf')
+            error('drilldown/leaf', location, 'A leaf module cannot have a child map.');
+        if (module && entry.map.modules.some(child => child.kind === 'local' && child.ownership.some(owner => !module.ownership.some(boundary => boundary.path === owner.path && (boundary.kind === 'directory' || owner.kind === 'file') ||
+            boundary.kind === 'directory' && owner.path.startsWith(boundary.path + '/')))))
+            error('drilldown/ownership', location, 'Child ownership must stay within the expanded module.');
+        if (parent?.revision !== entry.parent.revision)
+            error('drilldown/stale-parent', location, 'Parent map revision does not match.');
+        if (entry.map.project.id !== map.project.id || entry.map.project.revision !== map.project.revision)
+            error('drilldown/project', location, 'Child maps must use the same project and source revision.');
+        const key = `${entry.parent.mapId}/${entry.parent.moduleId}`;
+        if (expanded.has(key))
+            error('drilldown/duplicate-child', location, 'A module can expand to only one map.');
+        expanded.add(key);
+        parents.set(entry.map.mapId, entry.parent.mapId);
+        const checked = validate(entry.map, [], { requireBilingual, requireRoles });
+        errors.push(...checked.errors.map(item => ({ ...item, location: `${location}/map${item.location}` })));
+        if ('warnings' in checked)
+            warnings.push(...checked.warnings.map(item => ({ ...item, location: `${location}/map${item.location}` })));
+    }
+    for (const child of parents.keys()) {
+        const seen = new Set();
+        let current = child;
+        while (current && current !== map.mapId && !seen.has(current)) {
+            seen.add(current);
+            current = parents.get(current);
+        }
+        if (current !== map.mapId)
+            error('drilldown/disconnected', '/drilldown', 'Every child must reach the root without a cycle.');
+    }
     if (requireBilingual && !map.language)
         error('translation/base-language', '/language', 'Bilingual maps must declare the base language.');
     function translations(item, location) {

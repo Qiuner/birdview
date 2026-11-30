@@ -1,0 +1,19 @@
+.drilldown-nav{display:flex;align-items:center;flex-wrap:wrap;gap:.4rem;margin:.5rem 0 .6rem;font-size:.8rem;flex:none}
+.drilldown-nav[hidden],.drilldown-title[hidden],.drilldown-back[hidden],.module-drilldown[hidden]{display:none}
+.drilldown-title{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;flex:none}
+.drilldown-title h2{font-size:1.2rem;line-height:1.5;margin:0;overflow-wrap:anywhere}
+.drilldown-level{font-size:.75rem;color:var(--mint);border:1px solid var(--line);border-radius:4px;padding:.15rem .45rem;white-space:nowrap}
+.drilldown-back{margin-left:auto;color:var(--muted);font-size:.8rem;text-decoration:none;padding:.3rem 0}
+.drilldown-back:hover{color:var(--mint)}
+.drilldown-scope{position:absolute;box-sizing:border-box;border:1px solid color-mix(in srgb,var(--mint) 45%,transparent);border-radius:12px;background:color-mix(in srgb,var(--mint) 3%,transparent);pointer-events:none;overflow:hidden}
+.drilldown-scope-label{display:block;padding:10px 14px;font-size:12px;font-weight:600;color:var(--mint);border-bottom:1px solid color-mix(in srgb,var(--mint) 16%,transparent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.drilldown-context-label{position:absolute;left:28px;top:10px;font-size:11px;color:var(--muted)}
+.drilldown-nav a,.module-drilldown a{color:var(--mint);text-decoration:underline;text-underline-offset:3px}
+.drilldown-nav [aria-current]{font-weight:600}
+.drilldown-note,.drilldown-advice{font-size:.85rem;line-height:1.6;color:var(--muted);margin:.4rem 0 .75rem;overflow-wrap:anywhere}
+.module-drilldown{padding:.75rem 0;border-top:1px solid var(--line);margin-top:.75rem}
+.module-drilldown a{display:inline-block;padding:.4rem 0;font-weight:600}
+.node.drilldown-context{border-style:dashed!important;opacity:.65}
+.node.has-drilldown strong::after{content:' ↳';color:var(--mint)}
+.drilldown-nav a:focus-visible,.drilldown-back:focus-visible,.module-drilldown a:focus-visible{outline:2px solid var(--mint);outline-offset:4px}
+@media(max-width:600px){.drilldown-nav{font-size:.8rem;gap:.3rem}.drilldown-note{font-size:.8rem}.drilldown-title{gap:.4rem .6rem}.drilldown-title h2{font-size:1.05rem}.drilldown-back{margin-left:0}}

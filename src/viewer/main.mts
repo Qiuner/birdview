@@ -1,4 +1,5 @@
 import type { Architecture, ActivityEvent, Module, Relationship, Constraint } from '../contracts/models.mjs';
+import { resolveDrilldown } from '../drilldown.mjs';
 import { routeArchitecture } from './routing.mjs';
 import * as BirdviewI18n from './i18n.mjs';
 import { mountConstraintCanvas, type ConstraintCanvas } from './constraint-canvas.mjs';
@@ -13,7 +14,24 @@ declare const DATA: {
   constraintView?: { graph: ConstraintGraph; snapshot: string; scope: string; rules: Array<{ id: string; modules: string[] }> };
   reviewHref?: string;
 };
-const { map, icons, brandLogo } = DATA;
+const requestedMap = new URLSearchParams(location.hash.slice(1)).get('map');
+const drilldown = resolveDrilldown(DATA.map, requestedMap);
+const isChildMap = drilldown.authored.mapId !== DATA.map.mapId;
+const VIEW_DATA = isChildMap ? { ...DATA, events: [], simulation: false, constraintView: undefined, constraintFreshness: undefined } : DATA;
+const { icons, brandLogo } = DATA;
+const map = drilldown.map;
+const childFor = (id: string) => DATA.map.drilldown?.find(entry => entry.parent.mapId === drilldown.authored.mapId && entry.parent.moduleId === id);
+window.addEventListener('hashchange', () => {
+  const next = resolveDrilldown(DATA.map, new URLSearchParams(location.hash.slice(1)).get('map'));
+  if (next.authored.mapId !== drilldown.authored.mapId) location.reload();
+  else {
+    const requested = new URLSearchParams(location.hash.slice(1)).get('lang');
+    if (requested && availableLanguages.has(requested) && requested !== language) {
+      language = requested;
+      applyLanguage();
+    } else updateDrilldownNavigation();
+  }
+});
 function required<T>(value: T | null | undefined): T {
   if (value === null || value === undefined) throw new Error('Missing required viewer data or element.');
   return value;
@@ -94,6 +112,7 @@ function applyLanguage() {
   languageSelect.value = language;
   for (const { node, source } of staticLabels) node.textContent = t(source);
   for (const { node, attr, source } of staticAttributes) node.setAttribute(attr, t(source));
+  updateDrilldownNavigation();
   $('project').textContent = localized(map.project, 'name');
   document.title = `${localized(map.project, 'name')} | Birdview`;
   const count = map.modules.filter((module) => module.status === 'uncertain').length;
@@ -230,6 +249,48 @@ if (map.groups?.length) {
     offset += sectionWidth + 44;
   }
   width = offset - 16;
+}
+// Draw the expanded module as a boundary, with parent context outside it.
+const drilldownScope = isChildMap ? document.createElement('div') : undefined;
+const drilldownScopeLabel = document.createElement('span');
+const drilldownContextLabel = document.createElement('span');
+if (drilldownScope) {
+  const internal = drilldown.authored.modules.map(module => required(positions.get(module.id)));
+  const groupBounds = groupFrames.map(({ label }) => required(label.parentElement)).map(frame => ({
+    x: parseFloat(frame.style.left), y: parseFloat(frame.style.top),
+    width: parseFloat(frame.style.width), height: parseFloat(frame.style.height)
+  }));
+  const bounds = [...internal.map(point => ({ ...point, width: 164, height: 72 })), ...groupBounds];
+  const left = Math.min(...bounds.map(box => box.x)) - 16;
+  const top = drilldown.contextIds.size ? 160 : 16;
+  const shift = top + 44 - Math.min(...bounds.map(box => box.y));
+  for (const point of internal) point.y += shift;
+  for (const { label } of groupFrames) {
+    const frame = required(label.parentElement);
+    frame.style.top = `${parseFloat(frame.style.top) + shift}px`;
+  }
+  let contextRight = 0;
+  for (const [column, id] of [...drilldown.contextIds].entries()) {
+    const point = required(positions.get(id));
+    point.x = 28 + column * 220;
+    point.y = 38;
+    contextRight = point.x + 164 + 28;
+  }
+  const right = Math.max(...bounds.map(box => box.x + box.width)) + 16;
+  // Bounds were copied before moving nodes; apply the shift once here.
+  const bottom = Math.max(...bounds.map(box => box.y + box.height)) + shift + 16;
+  drilldownScope.className = 'drilldown-scope';
+  drilldownScope.setAttribute('role', 'group');
+  Object.assign(drilldownScope.style, { left: `${left}px`, top: `${top}px`, width: `${right - left}px`, height: `${bottom - top}px` });
+  drilldownScopeLabel.className = 'drilldown-scope-label';
+  drilldownScope.append(drilldownScopeLabel);
+  groupLayer.prepend(drilldownScope);
+  if (drilldown.contextIds.size) {
+    drilldownContextLabel.className = 'drilldown-context-label';
+    groupLayer.append(drilldownContextLabel);
+  }
+  width = Math.max(300, right + 16, contextRight);
+  height = bottom + 20;
 }
 $('map').style.width = `${width}px`;
 $('map').style.height = `${height}px`;
@@ -416,6 +477,8 @@ const buttons = new Map<string, HTMLButtonElement>();
 for (const module of map.modules) {
   const button = document.createElement('button');
   button.className = 'node';
+  button.classList.toggle('drilldown-context', drilldown.contextIds.has(module.id));
+  button.classList.toggle('has-drilldown', !drilldown.contextIds.has(module.id) && Boolean(childFor(module.id)));
   const hiddenRelations = document.createElement('span');
   hiddenRelations.className = 'hidden-relations';
   hiddenRelations.hidden = true;
@@ -493,14 +556,110 @@ function setInspector(open: boolean) {
 closeDetails.onclick = () => { setInspector(false); showDetails.focus(); };
 showDetails.onclick = () => setInspector(!workspace.classList.contains('inspector-open'));
 inspector.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeDetails.click(); });
+const drilldownNav = document.createElement('nav');
+drilldownNav.className = 'drilldown-nav';
+const drilldownNote = document.createElement('p');
+drilldownNote.className = 'drilldown-note';
+const drilldownTitle = document.createElement('div');
+drilldownTitle.className = 'drilldown-title';
+const drilldownHeading = document.createElement('h2');
+const drilldownLevel = document.createElement('span');
+drilldownLevel.className = 'drilldown-level';
+const drilldownBack = document.createElement('a');
+drilldownBack.className = 'drilldown-back';
+drilldownTitle.append(drilldownHeading, drilldownLevel, drilldownBack);
+query('.map-heading').before(drilldownNav, drilldownTitle, drilldownNote);
+const moduleDrilldown = document.createElement('section');
+moduleDrilldown.className = 'module-drilldown';
+$('responsibility').after(moduleDrilldown);
+function mapHref(mapId: string): string {
+  const hash = new URLSearchParams(location.hash.slice(1));
+  hash.set('map', mapId);
+  hash.set('lang', language);
+  hash.delete('view');
+  return '#' + hash.toString();
+}
+function updateDrilldownNavigation() {
+  drilldownNav.hidden = !(DATA.map.drilldown?.length);
+  drilldownNav.setAttribute('aria-label', isChinese() ? '架构钻探导航' : 'Architecture drill-down navigation');
+  drilldownNav.replaceChildren();
+  for (const [index, crumb] of drilldown.breadcrumbs.entries()) {
+    if (index) drilldownNav.append(document.createTextNode(' / '));
+    const link = document.createElement('a');
+    link.textContent = crumb.module ? localized(crumb.module, 'name') : localized(DATA.map.project, 'name');
+    link.href = mapHref(crumb.mapId);
+    if (crumb.mapId === drilldown.authored.mapId) link.setAttribute('aria-current', 'page');
+    drilldownNav.append(link);
+  }
+  const current = drilldown.breadcrumbs.at(-1)?.module;
+  const name = current ? localized(current, 'name') : localized(DATA.map.project, 'name');
+  drilldownTitle.hidden = !(DATA.map.drilldown?.length);
+  drilldownHeading.textContent = isChildMap ? (isChinese() ? `架构钻探 · ${name}` : `Architecture drill-down · ${name}`) : (isChinese() ? '架构总览' : 'Architecture overview');
+  drilldownLevel.textContent = isChinese() ? `第 ${drilldown.breadcrumbs.length} 层` : `Level ${drilldown.breadcrumbs.length}`;
+  const parent = drilldown.breadcrumbs.at(-2);
+  drilldownBack.hidden = !parent;
+  if (parent) {
+    drilldownBack.href = mapHref(parent.mapId);
+    const destination = parent.module ? localized(parent.module, 'name') : (isChinese() ? '总览' : 'overview');
+    drilldownBack.textContent = isChinese() ? `← 返回${destination}` : `← Back to ${destination}`;
+  }
+  if (drilldownScope) {
+    drilldownScopeLabel.textContent = isChinese() ? `${name} · 展开视图` : `${name} · Expanded view`;
+    drilldownScopeLabel.title = drilldownScopeLabel.textContent;
+    drilldownScope.setAttribute('aria-label', drilldownScopeLabel.textContent);
+    drilldownContextLabel.textContent = isChinese() ? '父层上下文' : 'Parent context';
+  }
+  const notes: string[] = [];
+  const requested = new URLSearchParams(location.hash.slice(1)).get('map');
+  if (requested && requested !== drilldown.authored.mapId) notes.push(isChinese() ? '找不到指定子图，已显示总览。' : 'Requested map was not found; showing the overview.');
+  if (isChildMap) notes.push(isChinese() ? '框内为本次展开的子图；框外虚线节点保留父层关系。' : 'The frame contains this detail map; dashed nodes outside retain parent-level relationships.');
+  const count = drilldown.authored.modules.filter(item => item.kind === 'local').length;
+  if (count > (DATA.map.drilldownOptions?.nodeWarning ?? 15)) notes.push(isChinese() ? '内部节点偏多，建议拆成每图 6–12 个节点。' : 'Many internal nodes; consider splitting into maps of 6–12 nodes.');
+  drilldownNote.textContent = notes.join(' ');
+  drilldownNote.hidden = !notes.length;
+}
+function updateModuleDrilldown(module: Module) {
+  moduleDrilldown.replaceChildren();
+  moduleDrilldown.hidden = module.kind !== 'local' || drilldown.contextIds.has(module.id) || !(DATA.map.drilldown?.length || module.sourceMetrics || module.detailStatus);
+  if (moduleDrilldown.hidden) return;
+  const child = childFor(module.id);
+  if (child) {
+    const link = document.createElement('a');
+    link.href = mapHref(child.map.mapId);
+    link.textContent = isChinese() ? '进入子架构图 →' : 'Open detail map →';
+    moduleDrilldown.append(link);
+  } else {
+    const state = document.createElement('p');
+    state.textContent = module.detailStatus === 'leaf'
+      ? (isChinese() ? '已审阅：当前层级无需继续拆分。' : 'Reviewed leaf: no further split needed at this level.')
+      : (isChinese() ? '内部架构尚未展开。' : 'Internal architecture has not been mapped.');
+    moduleDrilldown.append(state);
+  }
+  if (module.sourceMetrics) {
+    const metrics = document.createElement('p');
+    const { sourceLines, sourceFiles } = module.sourceMetrics;
+    metrics.textContent = isChinese() ? sourceLines + ' 行有效源码 · ' + sourceFiles + ' 个源文件' : sourceLines + ' effective source lines · ' + sourceFiles + ' source files';
+    if (module.sourceMetrics.testFiles !== undefined) metrics.textContent += isChinese() ? ' · ' + module.sourceMetrics.testFiles + ' 个测试文件（单列）' : ' · ' + module.sourceMetrics.testFiles + ' test files (separate)';
+    moduleDrilldown.append(metrics);
+    if (!child && module.detailStatus !== 'leaf' && (sourceLines > (DATA.map.drilldownOptions?.sourceLines ?? 5000) || sourceFiles > (DATA.map.drilldownOptions?.sourceFiles ?? 20))) {
+      const advice = document.createElement('p');
+      advice.className = 'drilldown-advice';
+      advice.textContent = isChinese() ? '建议审阅并按职责拆成子图，每图以 6–12 个内部节点为宜。此阈值仅作建议，不自动拆分。' : 'Consider reviewing and splitting by responsibility into 6–12 internal nodes per map. Thresholds advise; they do not split automatically.';
+      moduleDrilldown.append(advice);
+    }
+  }
+}
+
 function select(module: Module) {
   selectedModuleId = module.id;
+  updateModuleDrilldown(module);
   for (const [id, button] of buttons) {
     button.classList.toggle('selected', id === module.id);
     button.setAttribute('aria-pressed', String(id === module.id));
   }
   $('module-name').textContent = localized(module, 'name');
   moduleMeta.textContent = `${t(roles[module.role || 'generic'].label)} · ${t(module.kind === 'external' ? '外部服务' : '本地模块')} · ${t(module.status === 'uncertain' ? '待确认' : '有来源证据')}`;
+  if (drilldown.contextIds.has(module.id)) moduleMeta.textContent = isChinese() ? '父层上下文 · 不代表内部连接' : 'Parent context · no internal connection implied';
   $('responsibility').textContent = localized(module, 'responsibility');
   $('ownership').replaceChildren();
   for (const owner of module.ownership) {
@@ -528,8 +687,8 @@ function select(module: Module) {
   updateConstraints();
   updateFlow();
 }
-const activityEvents = DATA.events || [];
-let activityIndex = DATA.simulation ? 0 : Math.max(0, activityEvents.length - 1);
+const activityEvents = VIEW_DATA.events || [];
+let activityIndex = VIEW_DATA.simulation ? 0 : Math.max(0, activityEvents.length - 1);
 let activityMode: ViewMode = activityEvents.length ? 'activity' : 'architecture';
 const activityPanel = document.createElement('section');
 activityPanel.className = 'activity-panel';
@@ -537,7 +696,9 @@ activityPanel.hidden = !activityEvents.length;
 activityPanel.innerHTML = '<div class="activity-toolbar"><div id="activity-mode" role="group"></div><span id="activity-source"></span><div class="activity-history"><button id="activity-prev"></button><select id="activity-step"></select><button id="activity-next"></button><button id="activity-latest"></button></div><span id="activity-phase"></span></div><div id="activity-summary" aria-live="polite"></div><div id="activity-meta"><div id="activity-targets"></div><details id="activity-disclosure"><summary></summary><div id="activity-details"></div></details></div>';
 query('.workspace').before(activityPanel);
 const mapHeading = query('.map-heading');
-new ResizeObserver(() => workspace.style.setProperty('--toolbar-height', `${mapHeading.offsetHeight}px`)).observe(mapHeading);
+// Mobile details begin below the entire header, including drill-down navigation.
+const toolbarObserver = new ResizeObserver(() => workspace.style.setProperty('--toolbar-height', `${mapHeading.getBoundingClientRect().bottom - workspace.getBoundingClientRect().top}px`));
+for (const header of [mapHeading, drilldownNav, drilldownTitle, drilldownNote]) toolbarObserver.observe(header);
 const mapTools = query('.map-tools');
 const relationTools = document.createElement('div');
 relationTools.className = 'relation-tools';
@@ -799,7 +960,7 @@ function updateActivity() {
   for (const [id, labels] of Object.entries({ 'activity-prev': ['上一条', 'Previous record'], 'activity-next': ['下一条', 'Next record'], 'activity-latest': ['最新记录', 'Latest record'] })) $(id).title = $(id).ariaLabel = required(labels[zh ? 0 : 1]);
   buttonById('activity-prev').disabled = activityIndex === 0;
   buttonById('activity-next').disabled = buttonById('activity-latest').disabled = activityIndex === activityEvents.length - 1;
-  const source = DATA.simulation ? (zh ? '模拟活动 · 非真实执行' : 'Simulation · no real execution') : (zh ? 'Agent 声明 · 文件快照' : 'Agent-declared · file snapshot');
+  const source = VIEW_DATA.simulation ? (zh ? '模拟活动 · 非真实执行' : 'Simulation · no real execution') : (zh ? 'Agent 声明 · 文件快照' : 'Agent-declared · file snapshot');
   $('activity-source').hidden = false;
   $('activity-source').textContent = source;
   query('header .simulation').textContent = source;
@@ -981,14 +1142,14 @@ function updateConstraints() {
   constraintButton.innerHTML = iconMarkup('shield-check');
   const buttonLabel = document.createElement('span');
   const discoveryRecorded = !!map.constraintDiscovery;
-  const emptyState = DATA.constraintView
+  const emptyState = VIEW_DATA.constraintView
     ? constraintText('约束图已整理规则；此处尚未记录架构关联。', 'Rules are available in the constraint graph; architecture links are not recorded here.')
     : discoveryRecorded
       ? constraintText('已记录来源检查，但尚无整理后的架构规则；不代表没有约束。', 'Source inspection recorded, but no architecture rules curated; this does not mean there are no constraints.')
       : constraintText('尚未记录本地约束扫描，不能判断是否存在适用约束。', 'Local constraint discovery is not recorded; applicable constraints are unknown.');
   buttonLabel.textContent = constraintRules.length
     ? `${constraintText('适用约束', 'Applicable constraints')} · ${applicable.length}`
-    : DATA.constraintView ? constraintText('约束 · 未关联', 'Constraints · Unlinked')
+    : VIEW_DATA.constraintView ? constraintText('约束 · 未关联', 'Constraints · Unlinked')
       : discoveryRecorded ? constraintText('约束 · 待整理', 'Constraints · Pending review')
         : constraintText('约束 · 未扫描', 'Constraints · Not scanned');
   constraintButton.append(buttonLabel);
@@ -1037,7 +1198,7 @@ function updateConstraints() {
   context.className = 'constraint-context';
   context.textContent = event ? `${event.taskId} · ${constraintText('步骤', 'Step')} ${event.sequence}` : constraintText('项目架构快照', 'Project architecture snapshot');
   constraintsPanel.append(eyebrow, heading, context);
-  const freshness = DATA.constraintFreshness;
+  const freshness = VIEW_DATA.constraintFreshness;
   const snapshot = document.createElement('div');
   snapshot.className = 'constraint-snapshot';
   const snapshotTitle = document.createElement('strong');
@@ -1186,7 +1347,7 @@ guideDialog.setAttribute('aria-describedby', 'guide-copy');
 guideDialog.innerHTML = '<div id="guide-spot" aria-hidden="true"></div><section id="guide-card"><div class="guide-top"><span id="guide-count" aria-live="polite"></span><button id="guide-close">×</button></div><progress id="guide-progress"></progress><h2 id="guide-title"></h2><p id="guide-copy"></p><div class="guide-actions"><button id="guide-prev"></button><button id="guide-skip"></button><button id="guide-next" class="primary"></button></div></section>';
 document.body.append(guideDialog);
 type GuideStep = 'architecture' | 'constraints' | 'activity' | 'impact' | 'details' | 'history';
-const hasConstraintGuide = Boolean(DATA.constraintView);
+const hasConstraintGuide = Boolean(VIEW_DATA.constraintView);
 const guideSteps: GuideStep[] = activityEvents.length
   ? ['architecture', ...(hasConstraintGuide ? ['constraints' as const] : []), 'activity', 'impact', 'details', 'history']
   : ['architecture', ...(hasConstraintGuide ? ['constraints' as const] : []), 'details'];
@@ -1264,7 +1425,7 @@ function showGuideStep(animate = false) {
   const saved = required(guideSaved);
   const step = required(guideSteps[guideIndex]);
   const state = guideViewState[step];
-  if (DATA.constraintView) {
+  if (VIEW_DATA.constraintView) {
     const viewButton = element(query(`#project-views button:nth-child(${step === 'constraints' ? 2 : 1})`), HTMLButtonElement);
     viewButton.click();
   }
@@ -1320,7 +1481,7 @@ function finishGuide() {
   guideAnimation = undefined;
   guideDialog.close();
   const saved = required(guideSaved);
-  if (DATA.constraintView) element(query(`#project-views button:nth-child(${saved.projectView === 'constraints' ? 2 : 1})`), HTMLButtonElement).click();
+  if (VIEW_DATA.constraintView) element(query(`#project-views button:nth-child(${saved.projectView === 'constraints' ? 2 : 1})`), HTMLButtonElement).click();
   activityMode = saved.mode;
   impactOverride = saved.impactOverride;
   activityIndex = saved.index;
@@ -1356,24 +1517,24 @@ guideLabels();
 
 // Project views: architecture always; constraints when a reviewed catalog is embedded;
 // review when a sibling review page was rendered. All share one switcher.
-if (DATA.constraintView || DATA.reviewHref) {
+if (VIEW_DATA.constraintView || VIEW_DATA.reviewHref) {
   const nav = document.createElement('nav'); nav.id = 'project-views';
   const architecture = document.createElement('button');
   architecture.type = 'button'; architecture.setAttribute('aria-pressed', 'true'); nav.append(architecture);
   query('header .task').after(nav);
-  const review = DATA.reviewHref ? document.createElement('a') : undefined;
+  const review = VIEW_DATA.reviewHref ? document.createElement('a') : undefined;
   const labels = (): void => {
     nav.setAttribute('aria-label', isChinese() ? '项目视图' : 'Project views');
     architecture.textContent = isChinese() ? '架构' : 'Architecture';
     if (review) review.textContent = isChinese() ? '评审' : 'Review';
   };
-  if (review) { review.href = DATA.reviewHref!; nav.append(review); }
+  if (review) { review.href = VIEW_DATA.reviewHref!; nav.append(review); }
   labels();
   new MutationObserver(labels).observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
-  if (DATA.constraintView) mountConstraintView(nav, architecture, review);
+  if (VIEW_DATA.constraintView) mountConstraintView(nav, architecture, review);
 }
 function mountConstraintView(nav: HTMLElement, architecture: HTMLButtonElement, review: HTMLAnchorElement | undefined): void {
-  const view = required(DATA.constraintView);
+  const view = required(VIEW_DATA.constraintView);
   const main = query('body > main');
   const constraints = document.createElement('button');
   constraints.type = 'button';

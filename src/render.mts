@@ -44,7 +44,7 @@ export function renderArchitecture(map: unknown, events: readonly unknown[] = []
     .replace('/* BIRDVIEW_THEME */', () => read('assets/theme.js'))
     .replace('<head>', () => `<head>\n<!--\n${read('LICENSE')}\n${read('THIRD_PARTY_NOTICES')}\n-->`)
     .replace('/* BIRDVIEW_FAVICON */', () => dataUrl('assets/brand/favicon-32.png', 'image/png'))
-    .replace('/* BIRDVIEW_CSS */', () => read('assets/demo.css'))
+    .replace('/* BIRDVIEW_CSS */', () => read('assets/demo.css') + '\n' + read('assets/drilldown.css'))
     .replace('/* BIRDVIEW_DATA */', () => `const DATA = ${data};`)
     .replace('/* BIRDVIEW_JS */', () => read('assets/viewer.js'))
     .replace('/* BIRDVIEW_GUIDE_CSS */', () => read('assets/architecture-guide.css'))

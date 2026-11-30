@@ -1,4 +1,5 @@
 [
+  "scripts/drilldown.mjs",
   "scripts/skill-audit.mjs",
   "scripts/deliver.mjs",
   "scripts/check-pr.mjs",
